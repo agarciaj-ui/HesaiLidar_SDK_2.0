@@ -206,19 +206,20 @@ public:
   void onRelease() { is_thread_runing_ = false; }
 
   // start process thread
-  void Start() {
+  bool Start() {
     while(1) {
       if (lidar_ptr_ == nullptr) { 
         printf("lidar_ptr_ is nullptr, start failed!!!!!!!!!\n");
-        return;
+        return false;
       }
       if ((source_type_ == DATA_FROM_LIDAR && lidar_ptr_->GetInitFinish(FaultMessParse)) || lidar_ptr_->GetInitFinish(AllInitFinish)) {
         runing_thread_ptr_ = new std::thread(std::bind(&HesaiLidarSdk::Run, this));
-        break;
+        return true;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      if (lidar_ptr_->GetInitFinish(FailInit)) break;
+      if (lidar_ptr_->GetInitFinish(FailInit)) return false;
     }
+    return false;
   }
 
 

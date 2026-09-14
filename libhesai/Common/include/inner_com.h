@@ -51,11 +51,21 @@ union {
 } static const u = {0x01020304};
 #pragma pack(pop)
 
+/*
 inline bool IsLittleEndian() { 
   if (u.c[0] == 0x04)
     return true; 
   else return false;
 }  
+*/
+inline constexpr bool IsLittleEndian() {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
+    return __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__;
+#else
+    // Fallback safety assuming standard x86_64 / ARM64 target architectures
+    return true; 
+#endif
+}
 
 template<typename T, std::enable_if_t<std::is_standard_layout<T>::value, int> = 0>  
 inline T reverseBytes(T value) {  
