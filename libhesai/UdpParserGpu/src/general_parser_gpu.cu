@@ -49,7 +49,7 @@ GeneralParserGpu<T_Point>::~GeneralParserGpu() {
   cudaSafeFree(correction_azi_cu_);
   cudaSafeFree(correction_ele_cu_);
   cudaSafeFree(firetimes_cu_);
-  if (points_ != nullptr) delete[] points_;
+  if (points_ != nullptr) cudaFreeHost(points_);
   if (points_cu_ != nullptr) cudaSafeFree(points_cu_);  
   if (point_cloud_cu_ != nullptr) cudaSafeFree(point_cloud_cu_);
 }
@@ -113,11 +113,16 @@ void GeneralParserGpu<T_Point>::reMalloc(uint32_t maxPackets, uint32_t maxPoints
     maxPoints_cu_ = maxPoints;
     point_cloud_size_cu_ = point_cloud_size;
     if (points_cu_ != nullptr) cudaSafeFree(points_cu_);
-    if (points_ != nullptr) delete[] points_;
+    if (points_ != nullptr) cudaFreeHost(points_);
     if (point_cloud_cu_ != nullptr) cudaSafeFree(point_cloud_cu_);
-    
+
     cudaSafeMalloc((void**)&points_cu_, maxPackets * maxPoints * sizeof(CudaPointXYZAER));
-    points_ = new CudaPointXYZAER[maxPackets * maxPoints];
+    // Pinned (page-locked) host buffer: the per-frame device-to-host copy of the points is a DMA transfer. A
+    // pageable buffer is copied by the driver through small pinned blocks on the CPU (most of the parsing CPU time)
+    if (cudaMallocHost((void**)&points_, maxPackets * maxPoints * sizeof(CudaPointXYZAER)) != cudaSuccess) {
+      cudaGetLastError();
+      points_ = nullptr;
+    }
     cudaSafeMalloc((void**)&point_cloud_cu_, point_cloud_size * maxPackets * sizeof(uint8_t));
     if (points_cu_ == nullptr || point_cloud_cu_ == nullptr || points_ == nullptr) {
       init_suc_flag_ = false;
