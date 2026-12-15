@@ -45,10 +45,13 @@ class Udp1_4ParserGpu: public GeneralParserGpu<T_Point>{
   pandarN::FiretimesPandarN* pandar_firetimes_cu_;
   const pandarN::FiretimesPandarN* pandar_firetimes_ptr_;
   std::string lidar_type_;
+  // lidar_type_ as a value, set once: ComputeXYZI tests it per block and per point (string compares cost ~12% CPU)
+  enum class Model { kOther, kOT128, kJT128 } model_ = Model::kOther;
  public:
   Udp1_4ParserGpu(std::string lidar_type, uint16_t maxPacket, uint16_t maxPoint) 
      : GeneralParserGpu<T_Point>(maxPacket, maxPoint) {
     lidar_type_ = lidar_type;
+    model_ = lidar_type == STR_OT128 ? Model::kOT128 : lidar_type == STR_OTHER ? Model::kJT128 : Model::kOther;
     if (lidar_type == STR_PANDARN) {
       this->optical_center.setNoFlag(LidarOpticalCenter{-0.012, 0.04356, 0});
     } 
@@ -93,8 +96,15 @@ class Udp1_4ParserGpu: public GeneralParserGpu<T_Point>{
     cuda_Param.firetimes_flag = *this->get_firetime_file_ ? cuda_Param.firetimes_flag : false;
     int ret = compute_1_4_cuda(this->point_cloud_cu_, this->points_cu_, frame.point_cloud_size, this->correction_azi_cu_, 
       this->correction_ele_cu_, pandar_firetimes_cu_, &cuda_Param, this->optical_center, frame.packet_num, frame.block_num, 
-      frame.laser_num, lidar_type_ == STR_OTHER);
+      frame.laser_num, model_ == Model::kJT128);
     if (ret != 0) return ret;
+
+    // Per-frame invariants of the point loop: with no FOV filter or remake configured, their per-point calls are skipped
+    const auto& fov_config = frame.fParam.config;
+    const bool fov_filter = !fov_config.multi_fov_filter_ranges.empty() || !fov_config.channel_fov_filter.empty() ||
+                            (fov_config.fov_start != -1 && fov_config.fov_end != -1);
+    const bool remake = frame.fParam.remake_config.flag;
+    const bool firetimes = *this->get_firetime_file_;
 
     cudaSafeCall(cudaMemcpy(this->points_, this->points_cu_,
                             frame.per_points_num * frame.packet_num * sizeof(CudaPointXYZAER), 
@@ -112,10 +122,10 @@ class Udp1_4ParserGpu: public GeneralParserGpu<T_Point>{
         if (frame.fParam.echo_mode_filter != 0 && current_block_echo_count != 0 && frame.fParam.echo_mode_filter != current_block_echo_count) {
           continue;
         }
-        if (lidar_type_ == STR_OT128) {
+        if (model_ == Model::kOT128) {
           block_ns_offset = PandarN::OT128_BLOCK_NS_OFFSET2 * int((frame.block_num - blockid -1) / (frame.return_mode < RETURN_MODE_MULTI ? 1 : 2)) * (operator_mode == 0 ? 1 : 2);
         }
-        else if (lidar_type_ == STR_OTHER) {
+        else if (model_ == Model::kJT128) {
           block_ns_offset = PandarN::OTHER_BLOCK_NS_OFFSET1 + PandarN::OTHER_BLOCK_NS_OFFSET2 * int((frame.block_num - blockid -1) / (frame.return_mode < RETURN_MODE_MULTI ? 1 : 2));
         }
         else {
@@ -129,18 +139,20 @@ class Udp1_4ParserGpu: public GeneralParserGpu<T_Point>{
             continue;
           }
           auto &point = this->points_[point_index + blockid * frame.laser_num + channel_index];
-          if (this->IsChannelFovFilter(point.azimuthCalib, channel_index, frame.fParam) == 1) {
+          if (fov_filter && this->IsChannelFovFilter(point.azimuthCalib, channel_index, frame.fParam) == 1) {
             continue;
           }
           int point_index_rerank = point_index + point_num;
-          float azi_ = point.azimuthCalib; 
-          float elev_ = point.elevationCalib; 
-          GeneralParserGpu<T_Point>::DoRemake(azi_, elev_, frame.fParam.remake_config, point_index_rerank);
+          if (remake) {
+            float azi_ = point.azimuthCalib; 
+            float elev_ = point.elevationCalib; 
+            GeneralParserGpu<T_Point>::DoRemake(azi_, elev_, frame.fParam.remake_config, point_index_rerank);
+          }
           if(point_index_rerank >= 0) { 
             uint64_t timestamp = packetData.t.sensor_timestamp * kMicrosecondToNanosecondInt;
-            if (*this->get_firetime_file_) {
+            if (firetimes) {
               uint8_t k_idx = point.reserved[4];
-              int k = lidar_type_ == STR_OTHER ? 0 : (k_idx & 0x10 ? 1 : 0);
+              int k = model_ == Model::kJT128 ? 0 : (k_idx & 0x10 ? 1 : 0);
               int idx = k_idx & 0x0F;
               timestamp += block_ns_offset + pandar_firetimes_ptr_->firetime_section_values[channel_index].section_values[idx].firetime[k];
             }
